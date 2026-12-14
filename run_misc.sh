@@ -1,7 +1,7 @@
 #!/bin/bash
    
 #SBATCH --account=ucb520_asc3 # To use additional resources
-#SBATCH --time=18:00:00 #23:59:59 # 24:00:00
+#SBATCH --time=4:00:00 #23:59:59 # 24:00:00
 #SBATCH --output=../../Jobs/Job-%j.out
 #SBATCH --nodes=1           # number of nodes to request  
 #SBATCH --mem=300G   #160G          # memory to request

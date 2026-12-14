@@ -2,16 +2,16 @@ import torch
 import torch.nn as nn
 import numpy as np
 
-def MSE(pred, truth):
-    '''
-    Just return traditional MSE 
-    '''
-    mse = nn.MSELoss()
+# def MSE(pred, truth):
+#     '''
+#     Just return traditional MSE 
+#     '''
+#     mse = nn.MSELoss()
 
-    return mse(pred, truth)
+#     return mse(pred, truth)
 
 
-def Selected_MSE(pred, truth, input):
+def Selected_MSE(pred, truth, input, gap_idxs):
     '''
     Compute MSE only over pixels where input is zero (i.e., missing data locations)
     '''
@@ -19,7 +19,7 @@ def Selected_MSE(pred, truth, input):
     tot_loss = 0
     for batch in range(input.shape[0]):
 
-        use_idxs = np.where(np.max(input[batch].numpy(), axis=(1,2)) == np.min(input[batch].numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
+        use_idxs = gap_idxs # np.where(np.max(input[batch].cpu().numpy(), axis=(1,2)) == np.min(input[batch].cpu().numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
 
         loss = 0
         for i in use_idxs:
@@ -32,7 +32,7 @@ def Selected_MSE(pred, truth, input):
     return tot_loss/input.shape[0]
 
 
-def Regional_MSE(pred, truth, input, ctr_wght):
+def Regional_MSE(pred, truth, input, gap_idxs, ctr_wght, device):
     '''
     Compute MSE only over pixels where input is zero (i.e., missing data locations)
     Allow for increased weighting of loss for low radius pixels
@@ -49,7 +49,7 @@ def Regional_MSE(pred, truth, input, ctr_wght):
     xx, yy = np.meshgrid(np.linspace(0, n_pix-1, n_pix), np.linspace(0, n_pix-1, n_pix), indexing='ij')
     ctr_x, ctr_y = n_pix/2, n_pix/2
     r = np.sqrt(((xx-ctr_x)**2 + (yy-ctr_y)**2))
-    weights = torch.from_numpy(np.where(r < 30, ctr_wght, otr_wght))
+    weights = torch.from_numpy(np.where(r < 30, ctr_wght, otr_wght)).to(device)
     # max_r =  61 # approx max radius (in pix) inside which pixels are sun, not background
     # sun_idxs = np.where(((xx-ctr_x)**2 + (yy-ctr_y)**2) <= max_r**2)
     # sun_mask = np.zeros_like(ex_pred) * np.NaN
@@ -59,7 +59,7 @@ def Regional_MSE(pred, truth, input, ctr_wght):
     tot_loss = 0
     for batch in range(input.shape[0]):
 
-        use_idxs = np.where(np.max(input[batch].numpy(), axis=(1,2)) == np.min(input[batch].numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
+        use_idxs = gap_idxs # np.where(np.max(input[batch].cpu().numpy(), axis=(1,2)) == np.min(input[batch].cpu().numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
 
         loss = 0
         for i in use_idxs:
@@ -106,7 +106,7 @@ def Regional_MSE(pred, truth, input, ctr_wght):
 #     return tot_loss/input.shape[0]
 
 
-def CtrOnly_MSE(pred, truth, input):
+def CtrOnly_MSE(pred, truth, gap_idxs, input):
     '''
     Compute MSE only over pixels where input is zero (i.e., missing data locations)
     ONLY compute loss for central pixels
@@ -124,7 +124,7 @@ def CtrOnly_MSE(pred, truth, input):
     tot_loss = 0
     for batch in range(input.shape[0]):
 
-        use_idxs = np.where(np.max(input[batch].numpy(), axis=(1,2)) == np.min(input[batch].numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
+        use_idxs = gap_idxs # np.where(np.max(input[batch].cpu().numpy(), axis=(1,2)) == np.min(input[batch].cpu().numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
 
         loss = 0
         for i in use_idxs:
@@ -138,7 +138,7 @@ def CtrOnly_MSE(pred, truth, input):
     return tot_loss/input.shape[0]
 
 
-def OtrOnly_MSE(pred, truth, input):
+def OtrOnly_MSE(pred, truth, gap_idxs, input, device):
     '''
     Compute MSE only over pixels where input is zero (i.e., missing data locations)
     ONLY compute loss for outer pixels
@@ -149,13 +149,13 @@ def OtrOnly_MSE(pred, truth, input):
     xx, yy = np.meshgrid(np.linspace(0, n_pix-1, n_pix), np.linspace(0, n_pix-1, n_pix), indexing='ij')
     ctr_x, ctr_y = n_pix/2, n_pix/2
     r = np.sqrt(((xx-ctr_x)**2 + (yy-ctr_y)**2))
-    weights = torch.from_numpy(np.where(r > 27, 1, 0))
+    weights = torch.from_numpy(np.where(r > 27, 1, 0)).to(device)
 
     # Compute loss
     tot_loss = 0
     for batch in range(input.shape[0]):
 
-        use_idxs = np.where(np.max(input[batch].numpy(), axis=(1,2)) == np.min(input[batch].numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
+        use_idxs = gap_idxs # np.where(np.max(input[batch].cpu().numpy(), axis=(1,2)) == np.min(input[batch].cpu().numpy(), axis=(1,2)))[0] # Missing images won't still all be zero after norm, so just check if all values the same 
 
         loss = 0
         for i in use_idxs:

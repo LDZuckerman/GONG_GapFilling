@@ -21,6 +21,10 @@ import tarfile
 import glob
 from scipy.fft import fftn, fftfreq, ifft, ifftn
 from scipy.interpolate import interp1d
+try:
+    import eval_utils
+except ModuleNotFoundError:
+    from utils import eval_utils
 
 
 ###############
@@ -30,8 +34,10 @@ from scipy.interpolate import interp1d
 class dataset(Dataset):
     '''
     Dataset class for loading images and labels from a directory.
+        - Normalize each image individually (not my the min and max of the full sequence), since we want to remove offsets between images
+        - NOTE: added return of gap idxs because in order to allow using LI as part of input, can't compute gap idxs from blanks 
     '''
-    def __init__(self, set, dataset, dpath='../Data', norm='image', channels=['X'], n_classes=2, im_size=None, subset_frac=None, freq_filter=False):
+    def __init__(self, set, dataset, dpath='../Data', norm='image', LI_in_input=False, channels=['X'], n_classes=2, im_size=None, subset_frac=None, freq_filter=False):
         self.dpath = dpath
         self.dataset = dataset
         self.set = set
@@ -70,45 +76,43 @@ class dataset(Dataset):
                 self.y_sets.extend(y_sets_ds)
                 
         self.norm = norm # ALLOW AS ARGUEMENT SO CAN CHANGE LATER
+        if self.norm not in ['image', 'image_xrange'] and not self.norm is False:
+            raise ValueError(f'norm type {self.norm} not recognized')
         self.im_size = im_size
         self.resize = transforms.Resize(im_size, antialias=None)
         self.freq_filter = freq_filter
+        self.LI_in_input = LI_in_input
 
     def __len__(self):
         return len(self.x_sets)
 
     def __getitem__(self, index):
-
+        
         # Get the set with missing images
         x_path = os.path.join(self.dpath, self.x_sets[index]) 
-        try:
-            x = np.load(x_path)
-        except Exception as e:
-            print(f"Error loading from file '{x_path}': {e}")
-        if self.norm == 'image':
-            x = (x - np.min(x)) / (np.max(x) - np.min(x))
-            if (np.max(x) == np.min(x)) or (np.isnan(x).any()) or (not np.isfinite(x).all()):
-                raise ValueError(f"Warning: error normalizing data from file '{x_path}'")
+        x = np.load(x_path)
+        if self.norm != False: 
+            x_min = np.min(x)  # save to use in normalizing true, if norm='image_xrange'
+            x_max = np.max(x)
+            x = (x - x_min) / (x_max - x_min)
         if self.im_size != None:
-            try:
-                x = np.array(self.resize(torch.from_numpy(np.expand_dims(x, axis=0)))).squeeze()
-            except Warning as e:
-                print(f"Error resizing data from file '{x_path}': {e}")
+            x = np.array(self.resize(torch.from_numpy(np.expand_dims(x, axis=0)))).squeeze()
 
-        # Get the true (completed) set
+        # Get the true (complete) set
         y_path = os.path.join(self.dpath, self.y_sets[index]) 
-        try:
-            true = np.load(y_path)
-        except ValueError as e:
-            print(f'Error loading file {y_path}: {e}')
+        true = np.load(y_path)
         if self.im_size != None: 
             true = np.array(self.resize(torch.from_numpy(np.expand_dims(true, axis=0)))).squeeze()
         if self.freq_filter:
             true = frequency_filter(true, f_low_mHz=2.5, f_high_mHz=4.5)
-        if self.norm == 'image':
+        if self.norm == 'image': # If normalizing by each image and using the range of the true and input seperately 
             true = (true - np.min(true)) / (np.max(true) - np.min(true))
+        elif self.norm == 'image_xrange': # If normalizing by each image and using the range of the input for both
+             true = (true - x_min) / (x_max - x_min)
+        elif not self.norm is False:
+            raise ValueError(f'norm type {self.norm} not recognized')
             
-        # If short-timescale ony, get long-timescale and fulls
+        # If short-timescale only, get long-timescale and fulls
         if self.shortts and self.set in ['test', 'val']:
             
             # Get full x
@@ -118,8 +122,10 @@ class dataset(Dataset):
                 x_og = np.array(self.resize(torch.from_numpy(np.expand_dims(x_og, axis=0)))).squeeze()
             if self.freq_filter:
                 x_og = frequency_filter(x_og, f_low_mHz=2.5, f_high_mHz=4.5)
-            if self.norm == 'image':
-                x_og = (x_og - np.min(x_og)) / (np.max(x_og) - np.min(x_og))
+            if self.norm != False:
+                x_og_min = np.min(x_og)
+                x_og_max = np.max(x_og)
+                x_og = (x_og - x_og_min) / (x_og_max - x_og_min)
             
             # Get full y
             y_og_path = os.path.join(self.dpath, self.y_sets_og[index]) 
@@ -130,6 +136,8 @@ class dataset(Dataset):
                 true_og = frequency_filter(true_og, f_low_mHz=2.5, f_high_mHz=4.5)
             if self.norm == 'image':
                 true_og = (true_og - np.min(true_og)) / (np.max(true_og) - np.min(true_og))
+            if self.norm == 'image_xrange':
+                true_og = (true_og - x_og_min) / (x_og_max - x_og_min)
                 
             # Get long-ts x
             x_longts_path = os.path.join(self.dpath, self.x_sets_longts[index]) 
@@ -138,8 +146,10 @@ class dataset(Dataset):
                 x_longts = np.array(self.resize(torch.from_numpy(np.expand_dims(x_longts, axis=0)))).squeeze()
             if self.freq_filter:
                 x_longts = frequency_filter(x_longts, f_low_mHz=2.5, f_high_mHz=4.5)
-            if self.norm == 'image':
-                x_longts = (x_longts - np.min(x_longts)) / (np.max(x_longts) - np.min(x_longts))
+            if self.norm:
+                x_longts_min = np.min(x_longts)
+                x_longts_max = np.max(x_longts)
+                x_longts = (x_longts - x_longts_min) / (x_longts_max - x_longts_min)
             
             # Get full y
             y_longts_path = os.path.join(self.dpath, self.y_sets_longts[index]) 
@@ -150,12 +160,23 @@ class dataset(Dataset):
                 true_longts = frequency_filter(true_longts, f_low_mHz=2.5, f_high_mHz=4.5)
             if self.norm == 'image':
                 true_longts = (true_longts - np.min(true_longts)) / (np.max(true_longts) - np.min(true_longts))
-              
-        # Return    
+            if self.norm == 'image_xrange':
+                true_longts = (true_longts - x_longts_min) / (x_longts_max - x_longts_min)
+
+        # Get gap idxs to return for future reference
+        gap_idxs = np.where(np.min(x, axis=(1,2))==np.max(x, axis=(1,2)))[0] 
+        assert len(gap_idxs) > 0, 'No missing images found in input'    
+                
+        # If LI_in_input, place LI into input gap indices
+        if self.LI_in_input:
+            assert not self.shortts, 'Error: Both shortts and LI_in_input are True'
+            x = eval_utils.get_li_pred(x, gap_idxs) # Output of this should still have on-gap idxs same as original     
+            
+        # Return   
         if self.shortts and self.set in ['test', 'val']:
-            return x, true, x_og, true_og, x_longts, true_longts
+            return x, true, x_og, true_og, x_longts, true_longts, gap_idxs
         else:
-            return x, true
+            return x, true, gap_idxs
     
     
 class pixel_dataset(Dataset):
@@ -282,7 +303,7 @@ def create_dataset(from_set, from_tag, set_length, num_missing, sample_method, r
     '''
     Create new dataset with image sets of given length, masking images from inputs as prescribed
     Parameters:
-     - from_set = subset to take orignal data from (e.g. '2019' or '2019_shortts')
+     - from_set = subset to take orignal data from (e.g. '2019')    # or '2019_shortts' <-- NO, right? [10/21]
      - set_length = length to make each obs (number of images, e.g. number of minutes)
      - num_missing = number of images to have missing from each obs 
      - sample_method = 'rand' to select random gap idxs, 'cluster' to put them all at the center, or 'multilength' to place them randomly but in chunks of [2,5,10,20,30,40,50,60]
@@ -374,15 +395,15 @@ def create_dataset(from_set, from_tag, set_length, num_missing, sample_method, r
         save_truth_sets(set_length, save_dir=new_dir, from_path=from_dir, shortts=shortts)
         
     ###################
-    # Create input sets 
+    # Create input sets (full, not shortts or longts only)
     ###################
      
     print(f'Creating input sets with {num_missing} masked, sample method = {sample_method}')
-    save_input_sets(new_dir, num_missing, sample_method, set_length, dpath=dpath, shortts=shortts)
+    save_input_sets(new_dir, num_missing, sample_method, set_length, dpath=dpath)
     
-    ##############################################################
-    # If creating set with short-timescale-only inputs, save those
-    ##############################################################
+    ##################################################################################
+    # If creating set with short-timescale-only inputs, save short-TS and long-TS sets
+    ##################################################################################
     
     if shortts: 
         print(f'Saving short-timescale-only versions of the trues and inputs')
@@ -495,7 +516,7 @@ def save_truth_sets(set_length, save_dir, from_path, shortts=False):
         print(f'   Saved {len(os.listdir(save_dir))} sets in total from {from_path}. Had to discard {n_discarded_good} good images.')
 
     
-def save_input_sets(new_dir, num_missing, sample_method, set_length, dpath, shortts=False):
+def save_input_sets(new_dir, num_missing, sample_method, set_length, dpath):
     '''
     Iterate through trues and create the inputs by removing num_missing frames from each following sample_method
     '''
@@ -581,7 +602,7 @@ def save_short_long_TS_sets(new_dir, dpath):
 
         # Get smoothed 
         gong_seq_filled_smooth = gong_seq_filled_linear.copy()
-        true_set_longts = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=2, mode='reflect')
+        true_set_longts = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=0, mode='reflect')  # CHANGED 10/19 FROM axis=2
 
         # Get smoothed removed
         true_set_shortts = true_set - true_set_longts
@@ -610,7 +631,7 @@ def save_short_long_TS_sets(new_dir, dpath):
 
         # Get smoothed 
         gong_seq_filled_smooth = gong_seq_filled_linear.copy()
-        inp_set_longts = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=0, mode='reflect')
+        inp_set_longts = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=0, mode='reflect') 
 
         # Get smoothed removed
         inp_set_shortts = inp_set - inp_set_longts
@@ -681,24 +702,26 @@ def check_inputs(train_ds, train_loader, savefig=False, name=None):
     # Examine train data
     print('Train data:')
     print(f'\t{len(train_ds)} obs, broken into {len(train_loader)} batches')
-    train_input, train_labels = next(iter(train_loader)) 
+    train_input, train_labels, gap_idxs = next(iter(train_loader)) 
     in_shape = train_input.size()
     print(f'\tEach image has shape {in_shape}')
     in_layers = in_shape[1]
     N1 = in_shape[2]; N2 = in_shape[3]
     print(f'\tEach batch has data of shape {train_input.size()}, e.g. {in_shape[0]} images, {[N1, N2]} pixels each, {in_layers} layers (features)')
-    #print(f'\tInput values have range ({min(train_input)}, {max(train_input)})')
+    print(f'\tGap idxs (for set 0 in the batch): {gap_idxs[0]}')
+    #print(ff'\tInput values have range ({min(train_input)}, {max(train_input)})')
     
-    # Check gaps
-    
-    
+    # # Assert that there are missing images 
+    # gap_idxs = np.where(torch.sum(train_input, axis=(1,2)) == 0)[0]
+    # assert len(gap_idxs) > 0, 'No missing images found in input'
+
     # Plot fig if desired
     if savefig:
         n_col = in_layers #+ out_layers
         N = 20
         fig, axs = plt.subplots(N, n_col, figsize=(n_col*4, N*4))
         for i in range(N):
-            X = next(iter(train_loader)) # X, y = next(iter(train_loader)) # next batch
+            X, y, gap_idxs = next(iter(train_loader)) # X, y = next(iter(train_loader)) # next batch
             for j in range(in_layers):
                 ax = axs[i,j] if n_col > 1 else axs[i]
                 im = ax.imshow(X[0,j,:,:]); plt.colorbar(im, ax=ax) # vmin=0, vmax=1 # ith img in batch, jth channel

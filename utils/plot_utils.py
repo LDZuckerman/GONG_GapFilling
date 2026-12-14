@@ -28,7 +28,17 @@ def read_in_files(output_dir, model_name, example_idx, add_back_long, scale_pred
     t = pickle.load(open(f'{preds_dir}/starttimes.pkl','rb'))[example_idx]
     s = f'{t[7:9]}:{t[9:11]} on {t[2:4]}/{t[4:6]}/20{t[0:2]}'
     
-    # If desired, add back long-timescale oscilations for for short-timescale-only models
+    # Get gap idxs for given example idx
+    try:
+        gapidxs_dict = pickle.load(open(f'{preds_dir}/gapidxs.pkl','rb'))
+        gap_idxs = gapidxs_dict[example_idx]
+    except FileNotFoundError: # If this model was created before I started saving gap idxs then it does not have LI in input, so we can compute gap idxs from blanks
+        gap_idxs = np.where(np.min(inp, axis=(1,2))==np.max(inp, axis=(1,2)))[0] 
+    
+    # Checks
+    # assert np.mean(true) # These should be the re-scaled values --> mean near zeros and range from around -100 to 100
+    
+    # If desired, add back long-timescale oscilations for short-timescale-only models
     if shortts and add_back_long:
         true = np.load(f'{preds_dir}/true_{example_idx}.npy') # use full true
         inp_long = np.load(f'{preds_dir}/true_longts_{example_idx}.npy')
@@ -36,18 +46,29 @@ def read_in_files(output_dir, model_name, example_idx, add_back_long, scale_pred
         
     # If desired, scale preds to the same range as inputs
     if scale_preds:
-        nongap_idxs = np.where(np.sum(inp, axis=(1,2)) != 0)[0]
+        
+        # Get the min and max of the inputs outside of the gap (along the time dim)
+        nongap_idxs = [i for i in range(len(inp)) if i not in gap_idxs] # np.where(np.min(inp, axis=(1,2))!=np.max(inp, axis=(1,2)))[0]  # np.where(np.sum(inp, axis=(1,2)) != 0)[0]
         inp_nongap = inp[nongap_idxs]
-        inp_min = np.min(inp_nongap, axis=0)
+        inp_min = np.min(inp_nongap, axis=0) # min over the time axis for each pixel, so [128, 128] (inp has shape [seq_length, 128, 128])
         inp_max = np.max(inp_nongap, axis=0)
-        gap_idxs = np.where(np.sum(inp, axis=(1,2)) == 0)[0]
+        #print('min and max of inp at nongap', np.min(inp[nongap_idxs,10,10]), np.max(inp[nongap_idxs,10,10]))
+        
+        # Get the min and max of the preds inside of the gap (along the time dim)
         pred_gap = pred[gap_idxs]
         pred_min = np.min(pred_gap, axis=0)
         pred_max = np.max(pred_gap, axis=0)
-        pred_scale =  inp_min + (pred - pred_min) * (inp_max -  inp_min) / (pred_max - pred_min)
+        
+        #print('min and max of inp_nongap', np.min(inp_nongap[:,10,10]), np.max(inp_nongap[:,10,10])) # SAME AS print('min and max of inp_nongap', inp_min[10,10], inp_max[10,10])
+
+        # Scale the preds to the range of the inputs <-- KNOWN ISSUE: for pixels that are constant value throughout pred series, this throws divide by zero and gives nan
+        pred_scale = inp_min + (pred - pred_min) * (inp_max -  inp_min) / (pred_max - pred_min) 
         pred = pred_scale
         
-    return inp, true, pred, s
+    #print('min and max of scaled pred at gap idxs (should be same as inp)', np.min(pred[gap_idxs,10,10]), np.max(pred[gap_idxs,10,10])); a=b
+    #assert np.min(inp_nongap[:,10,10])==np.min(pred_gap[:,10,10]) and np.max(inp_nongap[:,10,10])==np.max(pred_gap[:,10,10])
+        
+    return inp, true, pred, gap_idxs, s
 
 
 def plot_preds_one_model_single(model_name, model_desc, output_dir, example_idx=0, cbar=False, show_diff=True, show_LI=True, add_back_long=True, scale_preds=False): # rescale=False
@@ -56,7 +77,7 @@ def plot_preds_one_model_single(model_name, model_desc, output_dir, example_idx=
     '''
     
     # Get input, true, and pred
-    inp, true, pred, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
+    inp, true, pred, gap_idxs, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
     
     # If desired, get linear interpolation predictions for comparison
     if show_LI:
@@ -75,7 +96,7 @@ def plot_preds_one_model_single(model_name, model_desc, output_dir, example_idx=
     #     inp = inp * (MAX - MIN) + MIN
 
     # Find the missing image indices in the input in order to label
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     
     # Set up plot
     N = true.shape[0]
@@ -177,7 +198,7 @@ def plot_preds_multi_models(model_names, output_dir='../../model_runs/',  exampl
     s = f'{t[7:9]}:{t[9:11]} on {t[2:4]}/{t[4:6]}/20{t[0:2]}'
 
     # Find the missing image indices in the input in order to label
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     
     # Set up plot
     N = true.shape[0]
@@ -212,8 +233,8 @@ def plot_preds_multi_models(model_names, output_dir='../../model_runs/',  exampl
                 axs[0,i].set_title(f'MI {i}', color='red', fontsize=20)
                 left = axs[j+1,i].get_position().x0
                 width = (axs[j+1,i].get_position().x1 - left) * 1.001
-                bottom = 0.068
-                top = 0.882
+                bottom = 0.03 # 0.068
+                top = 0.94 # 0.882
                 rect = patches.Rectangle((left, bottom), width, top, transform=fig.transFigure, linewidth=5, edgecolor='red', facecolor='none', zorder=10+i) # 0.845
                 fig.patches.append(rect)
 
@@ -237,7 +258,7 @@ def plot_predvtrue(model_name, model_desc, output_dir='../../model_runs/',  exam
     '''
     
     # Get input, true, and pred
-    inp, true, pred, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
+    inp, true, pred, gap_idxs, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
     
     # # Re-scale if desired
     # if rescale:
@@ -248,7 +269,7 @@ def plot_predvtrue(model_name, model_desc, output_dir='../../model_runs/',  exam
     #     inp = inp * (MAX - MIN) + MIN
 
     # Find the missing image indices and remove images at non-missing idxs
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     use_pred = pred[use_idxs,:,:]
     use_true = true[use_idxs,:,:]
     
@@ -277,7 +298,7 @@ def plot_predvtrue_multi_models(model_names, output_dir='../../model_runs/',  ex
     s = f'{t[7:9]}:{t[9:11]} on {t[2:4]}/{t[4:6]}/20{t[0:2]}'
 
     # Find the missing image indices in the input and remove images at non-missing idxs
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     use_true = true[use_idxs,:,:]
     
     # Compute radius
@@ -324,7 +345,7 @@ def get_predvtrue_plot(fig, axs, use_pred, use_true, r_ranges=None, colorby=None
     ctr_x, ctr_y = n_pix/2, n_pix/2
     r = np.sqrt(((xx-ctr_x)**2 + (yy-ctr_y)**2))
     max_r = 61 # 99 in original 215 x 215 res # approx max radius (in pix) inside which pixels are sun, not background
-    
+
     if not breakout_by_r:
 
         # Get pix only at certain radius range if desired (if not, just remove pixels outside the actual sun)
@@ -351,8 +372,9 @@ def get_predvtrue_plot(fig, axs, use_pred, use_true, r_ranges=None, colorby=None
             cb.solids.set(alpha=1)
 
         # Add linear fit and y=x line
-        use_true = use_true[~np.isnan(use_true)]
-        use_pred = use_pred[~np.isnan(use_pred)]
+        pred_or_true_nan = np.isnan(use_true + use_pred)
+        use_true = use_true[~pred_or_true_nan]
+        use_pred = use_pred[~pred_or_true_nan]
         slope, yint, _, _, _  = stats.linregress(use_true.flatten(), use_pred.flatten())
         xs = np.linspace(np.min(use_true), np.max(use_true), 100)
         axs.plot(xs, yint + slope*xs, alpha=0.5, linestyle='-', c='blue',label=f'Best Linear Fit (a={np.round(slope,1)}, b={np.round(yint,1)})')            
@@ -371,7 +393,7 @@ def get_predvtrue_plot(fig, axs, use_pred, use_true, r_ranges=None, colorby=None
         axs.text(x, y2, f'rmse = {np.round(np.sqrt(np.nanmean((use_true.flatten()-use_pred.flatten())**2)), 2)}', transform=axs.transAxes)
         
     else:
-       
+        
         # Loop over r ranges
         for i in range(len(r_ranges)):
 
@@ -392,15 +414,9 @@ def get_predvtrue_plot(fig, axs, use_pred, use_true, r_ranges=None, colorby=None
             s = axs[i].scatter(use_true_rr.flatten(), use_pred_rr.flatten(), alpha=alpha, s=2)
         
             # Add linear fit and y=x line
-            use_true_rr = use_true_rr[~np.isnan(use_true_rr)]
-            use_pred_rr = use_pred_rr[~np.isnan(use_pred_rr)]
-            #lr = LinearRegression().fit(use_true_rr.flatten().reshape(-1, 1), use_pred_rr.flatten().reshape(-1, 1))
-            #xs = np.linspace(np.min(use_true_rr), np.max(use_true_rr), 100)
-            #axs[i].plot(xs, lr.predict(xs.reshape(-1,1)), alpha=0.5, linestyle='-', c='blue', label=f'Best Linear Fit (a={np.round(lr.coef_[0][0],1)}, b={np.round(lr.intercept_[0],1)})')
-            #params, cov = curve_fit(Linear, use_true_rr.flatten(), use_pred_rr.flatten())
-            #slope, yint = params[0], params[1]
-            #xs = np.linspace(np.min(use_true_rr), np.max(use_true_rr), 100)
-            #axs[i].plot(xs, Linear(xs, slope, yint), alpha=0.5, linestyle='-', c='blue',label=f'Best Linear Fit (a={np.round(slope,1)}, b={np.round(yint,1)})')  
+            pred_or_true_nan = np.isnan(use_true_rr + use_pred_rr)
+            use_true_rr = use_true_rr[~pred_or_true_nan]
+            use_pred_rr = use_pred_rr[~pred_or_true_nan]
             slope, yint, _, _, _  = stats.linregress(use_true_rr.flatten(), use_pred_rr.flatten())
             xs = np.linspace(np.min(use_true_rr), np.max(use_true_rr), 100)
             axs[i].plot(xs, yint + slope*xs, alpha=0.5, linestyle='-', c='blue',label=f'Best Linear Fit (a={np.round(slope,1)}, b={np.round(yint,1)})')            
@@ -440,7 +456,7 @@ def plot_residvtrue(model_name, model_desc, output_dir='../../model_runs/',  exa
     resids = true - pred
 
     # Find the missing image indices and remove images at non-missing idxs
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     use_resids = resids[use_idxs,:,:]
     use_true = true[use_idxs,:,:]
     
@@ -535,16 +551,16 @@ def get_residvtrue_plot(use_pred, use_true, colorby=None, breakout_by_r=False, t
     return fig
 
 
-def plot_epoch_examples(data, true, pred, save_dir, epoch):
+def plot_epoch_examples(data, true, pred, gap_idxs, save_dir, epoch):
     '''
     Plot examples from last training batch of given epoch
     Include all layers of input, true, and pred
     Should be useful for any model
     '''
     
-    data, true, pred = data[-1,:,:,:].cpu().numpy(), true[-1,:,:,:].cpu().numpy(), pred[-1,:,:,:].cpu().numpy() # take last set from batch
-    
-    use_idxs = np.where(np.max(data, axis=(1,2)) == np.min(data, axis=(1,2)))[0] 
+    # take last set from batch
+    data, true, pred = data[-1,:,:,:].cpu().numpy(), true[-1,:,:,:].cpu().numpy(), pred[-1,:,:,:].cpu().numpy() 
+    use_idxs = gap_idxs[-1,:]
 
     N = data.shape[0]
     fig, axs = plt.subplots(3,N, figsize=(N,3))
@@ -571,7 +587,7 @@ def plot_preds_hist(model_name, model_desc, output_dir, example_idx=0): # rescal
     inp = np.load(f'{preds_dir}/x_{example_idx}.npy')
 
     # Find the missing image indices in the input in order to label
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
     
     # # Re-scale if desired
     # if rescale:
@@ -607,7 +623,7 @@ def plot_resids_hist(model_name, model_desc, output_dir, example_idx=0):
     inp = np.load(f'{preds_dir}/x_{example_idx}.npy')
 
     # Find the missing image indices in the input
-    use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
+    use_idxs = gap_idxs # np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] 
 
     # Plot hist
     missing_resids = []
@@ -622,21 +638,15 @@ def plot_resids_hist(model_name, model_desc, output_dir, example_idx=0):
     return fig
 
 
-def plot_pix_signal(model_name, model_desc, output_dir, example_idx=0, add_back_long=True, pix_idx=(50,50), scale_preds=False):
+def plot_pix_signal(model_name, model_desc, output_dir, example_idx=0, add_back_long=True, pix_idx=(50,50), scale_preds=False, include_LI=False):
 
-    # # Get validation trues, preds, and input for given model at example idx
-    # shortts = 'True' if 'shortTS' in json.load(open(f'{output_dir}/{model_name}/exp_file.json'))['dataset'] else False
-    # shortts_str = '_shortts' if shortts else ''
-    # preds_dir = f'{output_dir}/{model_name}/test_preds_scale'
-    # true = np.load(f'{preds_dir}/true{shortts_str}_{example_idx}.npy')
-    # pred = np.load(f'{preds_dir}/pred{shortts_str}_{example_idx}.npy')
-    # inp = np.load(f'{preds_dir}/x{shortts_str}_{example_idx}.npy')
-    # t = pickle.load(open(f'{preds_dir}/starttimes.pkl','rb'))[example_idx]
-    # s = f'{t[7:9]}:{t[9:11]} on {t[2:4]}/{t[4:6]}/20{t[0:2]}'
-    
     # Get input, true, and pred
-    inp, true, pred, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
+    inp, true, pred, gap_idxs, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
     
+    nongap_idxs = [i for i in range(len(inp)) if i not in gap_idxs] # np.where(np.min(inp, axis=(1,2))!=np.max(inp, axis=(1,2)))[0]  # np.where(np.sum(inp, axis=(1,2)) != 0)[0]
+    # print('min and max of inp at nongap', np.min(inp[nongap_idxs,10,10]), np.max(inp[nongap_idxs,10,10]))
+    # print('min and max of scaled pred at gap idxs (should be same as inp)', np.min(pred[gap_idxs,10,10]), np.max(pred[gap_idxs,10,10]))
+
     # If short-timescale-only model and add_back_long
     shortts = 'True' if 'shortTS' in json.load(open(f'{output_dir}/{model_name}/exp_file.json'))['dataset'] else False
     if shortts and add_back_long:
@@ -645,33 +655,40 @@ def plot_pix_signal(model_name, model_desc, output_dir, example_idx=0, add_back_
         pred = pred + inp_long # reconstruct full pred by adding back in LI-predicted long-TS trends
     
     # Get LI 
-    dataset = json.load(open(f'{output_dir}/{model_name}/exp_file.json','rb'))['dataset']
-    li_preds_dir = f'{output_dir}/linear_interpolation/LI_test_preds_{dataset}_new'
-    if not os.path.exists(li_preds_dir):
-        eval_utils.save_li_filled_set(dataset)
-    li_pred = np.load(f'{li_preds_dir}/pred_{example_idx}.npy')
+    if include_LI:
+        dataset = json.load(open(f'{output_dir}/{model_name}/exp_file.json','rb'))['dataset']
+        li_preds_dir = f'{output_dir}/linear_interpolation/LI_test_preds_{dataset}_new'
+        if not os.path.exists(li_preds_dir):
+            eval_utils.save_li_filled_set(dataset)
+        li_pred = np.load(f'{li_preds_dir}/pred_{example_idx}.npy')
+    else:
+        li_pred = None
     
     # Plot full signal
-    fig = get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=inp)
+    fig = get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=inp, gap_idxs=gap_idxs)
     fig.suptitle(f'Signal for Pixel ({pix_idx[0]}, {pix_idx[1]}) of Example Set {example_idx} as Predicted by {model_name}')
     
     return fig
 
 
-def get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=None):
+def get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=None, gap_idxs=None): # gap_idxs just passed in for debugging
+    
+    nongap_idxs = [i for i in range(len(true)) if i not in gap_idxs]
     
     # Get true, pred, and LI signals
     true_signal = true[:,pix_idx[0], pix_idx[1]]
     pred_signal = pred[:,pix_idx[0], pix_idx[1]]
     if not isinstance(li_pred, type(None)):
         li_signal = li_pred[:,pix_idx[0], pix_idx[1]]
-    
+        
+    nongap_idxs = [i for i in range(len(true_signal)) if i not in gap_idxs]
+
     # Set predicted signal to true outside of gap region
     if only_gap_pred:
-        if type(inp) == None:
-            raise ValueError('Must add input (to determine gap idxs) if want to plot at only gap idxs')
-        pred_signal = np.where(np.sum(inp, axis=(1, 2))==0, pred_signal, true_signal)
-    
+        # if type(inp) == None:
+        #     raise ValueError('Must add input (to determine gap idxs) if want to plot at only gap idxs')
+        pred_signal = np.where([i in gap_idxs for i in range(len(inp))], pred_signal, true_signal) # np.where(np.min(inp, axis=(1,2))==np.max(inp, axis=(1,2)))[0]
+
     # Create plot
     if len(true_signal) > 1000:
         figsize = (200, 7)
@@ -685,13 +702,14 @@ def get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=No
         xlim = (0, len(pred))
     fig, ax = plt.subplots(1, 1, figsize=figsize)
     ax.set_xlim(xlim[0],xlim[1])
+ 
     ax.plot(pred_signal, alpha=alpha, linewidth=lw, label='Model Prediction')
-    #if not li_pred == None:
+    ax.plot(true_signal, alpha=alpha, linewidth=lw, label='True')
     if not isinstance(li_pred, type(None)):
         ax.plot(li_signal, alpha=alpha, linewidth=lw, linestyle='--', label='Linear Interpolation')
-    ax.plot(true_signal, alpha=alpha, linewidth=lw, label='True')
     ax.legend()
     ax.set_ylabel('Velocity (m/s)')
+    
     
     return fig
 
@@ -699,23 +717,25 @@ def get_pix_signal_plot(true, pred, li_pred, pix_idx, only_gap_pred=True, inp=No
 def plot_vt_slice(model_name, model_desc, output_dir, example_idx, slice_x=50, add_back_long=True, scale_preds=False):
     
     # Get input, true, and pred
-    inp, true, pred, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
+    inp, true, pred, gap_idxs, s = read_in_files(output_dir, model_name, example_idx, add_back_long, scale_preds)
         
     # Plot
-    fig = get_vt_slice_plot(true, pred, inp, slice_x)
+    fig = get_vt_slice_plot(true, pred, inp, gap_idxs, slice_x)
     plt.suptitle(f'Temporal Slice at x={slice_x} for {model_desc}', fontsize=10, y=0.92)
     
     return fig 
 
 
-def get_vt_slice_plot(true, pred, inp, slice_x, add_diff=False):
+def get_vt_slice_plot(true, pred, inp, gap_idxs, slice_x, add_diff=False):
     
     # Get true and pred slices
     true_slice = true[:,slice_x,:]
     pred_slice = pred[:,slice_x,:]
     
     # Set predicted signal to true outside of gap region
-    pred_slice = np.where(np.sum(inp, axis=1)==0, pred_slice, true_slice)
+    #pred_slice = np.where([i for i in range(len(inp)) if i in gap_idxs], pred_slice, true_slice) # np.where(np.min(inp, axis=1)==np.max(inp, axis=1), pred_slice, true_slice) # np.min(inp, axis=1)==np.max(inp, axis=1)
+    nongap_idxs = [i for i in range(len(inp)) if i not in gap_idxs]
+    pred_slice[nongap_idxs,:] = true_slice[nongap_idxs,:]
     
     # Transpose axes for plotting
     true_slice = np.transpose(true_slice, axes=(1, 0))
@@ -740,11 +760,32 @@ def get_vt_slice_plot(true, pred, inp, slice_x, add_diff=False):
     # Add row for diff if required
     if add_diff:
         im2 = axs[2].imshow(pred_slice - true_slice, vmin=np.min(true_slice), vmax=np.max(true_slice), aspect='auto')
-        axs[2].set_ylabel('Predicred - True'); plt.colorbar(im2, ax=axs[2], pad=0.01, label='Velocity (m/s)')
+        axs[2].set_ylabel('Predicted - True'); plt.colorbar(im2, ax=axs[2], pad=0.01, label='Velocity (m/s)')
         axs[2].set_yticks([])
     
     
     return fig 
+
+
+def plot_losses(model_name, logy=False):
+    
+    try:
+        train_losses = np.load(f'../../model_runs/{model_name}/train_losses.npy')
+        val_losses = np.load(f'../../model_runs/{model_name}/val_losses.npy')
+    except FileNotFoundError:
+        train_losses = np.load(f'../../model_runs/{model_name}/train_losses.npy')
+        val_losses = None
+        
+    fig, ax = plt.subplots(1, 1, figsize=(7, 2))
+    ax.plot(train_losses, label='Training Loss')
+    if not val_losses is None:
+        ax.plot(val_losses, label='Validation Set Loss')
+    if logy:
+        ax.set_yscale("log") 
+    ax.set(title=f'{model_name} losses', ylabel='Loss', xlabel='Epoch')
+    ax.legend()
+    
+    return fig
 
 
 def quick_plot_set(seq, title='', colorbar=True):

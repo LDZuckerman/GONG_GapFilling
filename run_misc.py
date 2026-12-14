@@ -1,4 +1,4 @@
-#import pandas as pd
+import pandas as pd
 import numpy as np
 import pickle
 import json
@@ -36,9 +36,11 @@ if args.task == 'save_missing_img_names':
     
 elif args.task == 'create_dataset':
     
+    # e.g. sbatch run_misc.sh -t create_dataset -s Subset_2019 -l 120 -n 60 -m multilength -x True -r False 
+    
     print(f'Running dataset creation with the following arguements: {args}')
     
-    from_folder = args.subset_folder # e.g. 'Subset_2024' or 'Subset_2018$Subset_2019$Subset_2020' or 'Subset_2019_shortts'
+    from_folder = args.subset_folder # e.g. 'Subset_2024' or 'Subset_2018$Subset_2019$Subset_2020' 
     set_length = int(args.set_length)
     num_missing = int(args.num_missing)
     sample_method = args.sample_method
@@ -128,9 +130,11 @@ elif args.task == 'redo_vals':
         - Had saved only the normalized values, and need the actual ranges to display rescaled 
         - Since need to loop through to get ranges anyway, probabaly best to just re-compute the validation results 
         - Then for future runs I have changed the things so that the validation performed during the model runs will save un-normalized data
+    NOTE: hard-coded below to just do for UNet_n models!
     '''
 
-    mod_names = np.sort([f for f in os.listdir('../model_runs') if 'linear' not in f and 'UNet' in f])
+    mod_names = np.sort([f for f in os.listdir('../model_runs') if 'linear' not in f and 'UNet' in f and 'combined' not in f and 'n_' in f and 'ignore' not in f]) # 
+    
     for mod_name in mod_names:
         
         if not os.path.exists(f'../model_runs/{mod_name}/test_preds_scale'):
@@ -139,25 +143,75 @@ elif args.task == 'redo_vals':
             
             continue
             
+        elif 'combined' in mod_name: # this is generally computed in Explore_Results.ipynb
+            
+            print(f'Re-doing validation preds for {mod_name}')
+            
+            mod1 = 'U'+mod_name.split('U')[1] # for outer pixels
+            mod2 = 'U'+mod_name.split('U')[2][:-12] # for center pixels
+            d1 = json.load(open(f'../model_runs/{mod1}/exp_file.json')) # just for getting normtype and batch_size, which should always be the same for both models
+            r0 = int(mod_name[-2:]) # radius (pix) at which within which to define center
+            
+            normtype = 'image' if ('normtype' not in d1.keys() or d1['normtype'] == True) else d1['normtype']
+            val_ds = data_utils.dataset(dataset=d1['dataset'] , set='val', im_size=128, freq_filter=False, norm=normtype)  
+            val_loader = DataLoader(val_ds, batch_size=d1['batch_size'], pin_memory=True, shuffle=False) # DONT SHUFFLE VAL SET
+            
+            val_ds_nonnorm = data_utils.dataset(dataset= d1['dataset'] , set='val', im_size=128, freq_filter=False, norm=False) 
+            val_loader_nonnorm = DataLoader(val_ds_nonnorm, batch_size=d1['batch_size'], pin_memory=True, shuffle=False) # DONT SHUFFLE VAL SET
+            
+            if 'shortTS' in  d1['dataset'] :
+                xs0, _, _, _, _, _ = next(iter(val_loader))
+            else:
+                xs0, _ = next(iter(val_loader))
+            
+            exp1_outdir = f'../model_runs/{mod1}/'
+            d1 = json.load(open(f'{exp1_outdir}/exp_file.json','rb'))
+            only_centers = True if d1['loss_name'] == 'CtrOnly_MSE' else False
+            only_outers =  True if d1['loss_name'] == 'OtrOnly_MSE' else False
+            model1 = run_utils.get_model(d1, xs0, device='cpu', only_centers=only_centers, only_outers=only_outers)
+            model1.load_state_dict(torch.load(f'{exp1_outdir}/{d1["name"]}.pth', map_location=torch.device('cpu'), weights_only=True))
+            model1.eval()
+            exp2_outdir = f'../model_runs/{mod2}/'
+            d2 = json.load(open(f'{exp2_outdir}/exp_file.json','rb'))
+            only_centers = True if d2['loss_name'] == 'CtrOnly_MSE' else False
+            only_outers =  True if d2['loss_name'] == 'OtrOnly_MSE' else False
+            model2 = run_utils.get_model(d2, xs0, device='cpu', only_centers=only_centers, only_outers=only_outers)
+            model2.load_state_dict(torch.load(f'{exp2_outdir}/{d2["name"]}.pth', map_location=torch.device('cpu'), weights_only=True))
+            model2.eval()
+            
+            run_utils.save_combined_model_results(val_loader, val_loader_nonnorm, file_names=test_ds.x_sets, save_dir=f'{mod_name}/test_preds_scale', model1=model1, model2=model2, r0=r0)
+            os.rename(f'../model_runs/{mod_name}/test_preds_scale', f'../model_runs/{mod_name}/test_preds_scale_old') # rename old test_preds
+            #shutil.rmtree(f'../model_runs/{mod_name}/test_preds_scale') # remove old test_preds
+            os.rename(f'../model_runs/{mod_name}/test_preds_new', f'../model_runs/{mod_name}/test_preds_scale') # rename new test_preds    
+        
+        
         else:
             
             print(f'Re-doing validation preds for {mod_name}')
 
             d = json.load(open(f'../model_runs/{mod_name}/exp_file.json'))
             dataset = 'NN_Data_Ini1819_15_03_rand' if 'dataset' not in d else d['dataset']
-            test_ds = data_utils.dataset(dataset=dataset, set='val', norm=False, im_size=128, freq_filter=False) # DONT NORMALIZE VAL SET
-            test_loader = DataLoader(test_ds, batch_size=d['batch_size'], pin_memory=True, shuffle=False) # DONT SHUFFLE VAL SET
-            xs0, _ = next(iter(test_loader))
-
-            convblock_depth = 2 if 'convblock_depth' not in d.keys() else d['convblock_depth']
-            model = models.UNet(len_set=xs0.shape[1], convblock_depth=convblock_depth)
+            
+            normtype = 'image' if ('normtype' not in d.keys() or d['normtype'] == True) else d['normtype']
+            val_ds = data_utils.dataset(dataset=dataset, set='val', im_size=128, freq_filter=False, norm=normtype)  
+            val_loader = DataLoader(val_ds, batch_size=d['batch_size'], pin_memory=True, shuffle=False) # DONT SHUFFLE VAL SET
+            
+            val_ds_nonnorm = data_utils.dataset(dataset=dataset, set='val', im_size=128, freq_filter=False, norm=False) 
+            val_loader_nonnorm = DataLoader(val_ds_nonnorm, batch_size=d['batch_size'], pin_memory=True, shuffle=False) # DONT SHUFFLE VAL SET
+            
+            if 'shortTS' in dataset:
+                xs0, _, _, _, _, _ = next(iter(val_loader))
+            else:
+                xs0, _ = next(iter(val_loader))
+            #convblock_depth = 2 if 'convblock_depth' not in d.keys() else d['convblock_depth']
+            #model = models.UNet_n(len_set=xs0.shape[1], convblock_depth=convblock_depth, )
+            only_centers = True if d['loss_name'] == 'CtrOnly_MSE' else False
+            only_outers =  True if d['loss_name'] == 'OtrOnly_MSE' else False
+            model = run_utils.get_model(d, xs0, device='cpu', only_centers=only_centers, only_outers=only_outers)
             model.load_state_dict(torch.load(f'../model_runs/{mod_name}/{mod_name}.pth', map_location=torch.device('cpu')))
             model.eval()
 
-            run_utils.save_model_results(test_loader, file_names=test_ds.x_sets, save_dir=f'../model_runs/{mod_name}/test_preds_new' , model=model) 
-            #os.rename(f'../model_runs/{mod_name}/test_preds_old', f'../model_runs/{mod_name}/test_preds_norm') # rename old test_preds
-            shutil.rmtree(f'../model_runs/{mod_name}/test_preds_scale') # remove old test_preds
-            os.rename(f'../model_runs/{mod_name}/test_preds_new', f'../model_runs/{mod_name}/test_preds_scale') # rename new test_preds
+            run_utils.save_model_results(val_loader, val_loader_nonnorm, file_names=val_ds.x_sets, save_dir=f'../model_runs/{mod_name}/test_preds_new' , model=model) 
     
     
 elif args.task == 'predict_validation_days_LI':
@@ -180,78 +234,78 @@ elif args.task == 'predict_validation_days_LI':
         li_pred = eval_utils.predict_validation_day_LI(np.array(day_inp), save_path=f'../Data/Full_Day_Val_Sets/{synthetic_set}_preds_LI/{day}.pkl')
         
         
-elif args.task == 'Save_Short_Timescale_Subsets':
+# elif args.task == 'Save_Short_Timescale_Subsets': # THIS SHOULDNT EVER BE USED, SINCE CREATING THE SHORT AND LONG TS SETS WITHIN THE DATASET CREATEION FUNCTION data_utils.create_dataset ITSELF
     
-    # Get all day folders for the year
-    year = '2019'
-    year_path = f'../Data/Originals/Subset_{year}'
-    day_folders = np.sort([d for d in os.listdir(year_path) if 'mrfqi' in d])
+#     # Get all day folders for the year
+#     year = '2019'
+#     year_path = f'../Data/Originals/Subset_{year}'
+#     day_folders = np.sort([d for d in os.listdir(year_path) if 'mrfqi' in d])
 
-    # Create new subset dir for the processed year
-    if not os.path.exists(f'{year_path}_shortts'):
-        os.mkdir(f'{year_path}_shortts')
-    if not os.path.exists(f'{year_path}_longts'):
-        os.mkdir(f'{year_path}_longts')
+#     # Create new subset dir for the processed year
+#     if not os.path.exists(f'{year_path}_shortts'):
+#         os.mkdir(f'{year_path}_shortts')
+#     if not os.path.exists(f'{year_path}_longts'):
+#         os.mkdir(f'{year_path}_longts')
 
-    # Process each day
-    k = 0
-    for day_folder in day_folders:
+#     # Process each day
+#     k = 0
+#     for day_folder in day_folders:
         
-        print(f'  Processing day folder {k}/{len(day_folders)}'); k+=1
+#         print(f'  Processing day folder {k}/{len(day_folders)}'); k+=1
 
-        ##################
-        # Get the full day
-        ##################
+#         ##################
+#         # Get the full day
+#         ##################
 
-        min_files = np.sort([f for f in os.listdir(f'{year_path}/{day_folder}/')])
-        full_day = np.empty((1440, 209, 209)) 
-        for i in range(len(min_files)): # 1440
-            min_file = min_files[i]
-            full_day[i,:,:] = fits.open(f'{year_path}/{day_folder}/{min_file}')[0].data
+#         min_files = np.sort([f for f in os.listdir(f'{year_path}/{day_folder}/')])
+#         full_day = np.empty((1440, 209, 209)) 
+#         for i in range(len(min_files)): # 1440
+#             min_file = min_files[i]
+#             full_day[i,:,:] = fits.open(f'{year_path}/{day_folder}/{min_file}')[0].data
 
 
-        #########
-        # Procces
-        #########
+#         #########
+#         # Procces
+#         #########
 
-        # Since even these "100%" DC sets aren't truely 100%, use LI to fill 
-        gap_idxs = np.where(np.sum(full_day, axis=(1,2))==0)[0]
-        valid_idxs = np.where(np.sum(full_day, axis=(1,2))!=0)[0]
-        gong_seq_filled_linear = full_day.copy()
-        lin_interp = interp1d(valid_idxs, full_day[valid_idxs,:,:] , axis=0, kind='linear',fill_value="extrapolate") # Add fill_value="extrapolate" so that it can predict gap idxs outside of valid idxs (e.g. if there is a missing img at the start or end of the day)
-        interpolated_slice = lin_interp(gap_idxs)
-        gong_seq_filled_linear[gap_idxs,:,:] = interpolated_slice
+#         # Since even these "100%" DC sets aren't truely 100%, use LI to fill 
+#         gap_idxs = np.where(np.sum(full_day, axis=(1,2))==0)[0]
+#         valid_idxs = np.where(np.sum(full_day, axis=(1,2))!=0)[0]
+#         gong_seq_filled_linear = full_day.copy()
+#         lin_interp = interp1d(valid_idxs, full_day[valid_idxs,:,:] , axis=0, kind='linear',fill_value="extrapolate") # Add fill_value="extrapolate" so that it can predict gap idxs outside of valid idxs (e.g. if there is a missing img at the start or end of the day)
+#         interpolated_slice = lin_interp(gap_idxs)
+#         gong_seq_filled_linear[gap_idxs,:,:] = interpolated_slice
 
-        # Get smoothed 
-        gong_seq_filled_smooth = gong_seq_filled_linear.copy()
-        gong_seq_smooth_gauss = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=0, mode='reflect')
+#         # Get smoothed 
+#         gong_seq_filled_smooth = gong_seq_filled_linear.copy()
+#         gong_seq_smooth_gauss = ndimage.gaussian_filter1d(gong_seq_filled_linear, sigma=9, axis=0, mode='reflect')
 
-        # Get smoothed removed
-        gong_seq_trend_removed = full_day - gong_seq_smooth_gauss
+#         # Get smoothed removed
+#         gong_seq_trend_removed = full_day - gong_seq_smooth_gauss
 
-        # Put gaps back in 
-        gong_seq_trend_removed[gap_idxs,:,:] = 0.0
+#         # Put gaps back in 
+#         gong_seq_trend_removed[gap_idxs,:,:] = 0.0
 
-        ###########################################
-        # Save back in original format as day files
-        ###########################################
+#         ###########################################
+#         # Save back in original format as day files
+#         ###########################################
 
-        if not os.path.exists(f'{year_path}_shortts/{day_folder}'):
-            os.mkdir(f'{year_path}_shortts/{day_folder}')
-            os.mkdir(f'{year_path}_longts/{day_folder}')
+#         if not os.path.exists(f'{year_path}_shortts/{day_folder}'):
+#             os.mkdir(f'{year_path}_shortts/{day_folder}')
+#             os.mkdir(f'{year_path}_longts/{day_folder}')
             
-        for i in range(len(min_files)):
+#         for i in range(len(min_files)):
 
-            # Short time-scale 
-            day_shortts = gong_seq_trend_removed[i,:,:]
-            header = fits.open(f'{year_path}/{day_folder}/{min_file}')[0].header
-            hdu_short = fits.PrimaryHDU(day_shortts, header=header)
-            hdu_short.writeto(f'{year_path}_shortts/{day_folder}/{min_files[i]}', overwrite=True)
+#             # Short time-scale 
+#             day_shortts = gong_seq_trend_removed[i,:,:]
+#             header = fits.open(f'{year_path}/{day_folder}/{min_file}')[0].header
+#             hdu_short = fits.PrimaryHDU(day_shortts, header=header)
+#             hdu_short.writeto(f'{year_path}_shortts/{day_folder}/{min_files[i]}', overwrite=True)
 
-            # Long time-scale 
-            day_longts = gong_seq_smooth_gauss[i,:,:]
-            hdu_short = fits.PrimaryHDU(day_longts, header=header)
-            hdu_short.writeto(f'{year_path}_longts/{day_folder}/{min_files[i]}', overwrite=True)
+#             # Long time-scale 
+#             day_longts = gong_seq_smooth_gauss[i,:,:]
+#             hdu_short = fits.PrimaryHDU(day_longts, header=header)
+#             hdu_short.writeto(f'{year_path}_longts/{day_folder}/{min_files[i]}', overwrite=True)
 
 
 else:
@@ -262,3 +316,5 @@ else:
 
 print('DONE')
     
+    
+ # python run_misc.py -t 'redo_vals' -s None -l None -n None -m None -r None

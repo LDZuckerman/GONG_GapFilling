@@ -13,7 +13,7 @@ class SimpleCNN(nn.Module):
     *Very* simple CNN for [N_img, N_pix, N_pix] -> [N_img, N_pix, N_pix] 
     '''
     
-    def __init__(self, len_set, k_size=3, padding_mode='zeros', hidden_channels=[16, 64]):
+    def __init__(self, len_set, k_size=3, padding_mode='zeros', hidden_channels=[16, 32]):
         super(SimpleNet, self).__init__()
         
         self.act = nn.ReLU()
@@ -195,6 +195,7 @@ class UNet_n(nn.Module):
 
     def forward(self, x): 
         
+        ## UNET ##
         x = x.to(torch.float32)
         #print('input', x.shape)
 
@@ -225,7 +226,7 @@ class UNet_n(nn.Module):
             #print('after up', x.shape)
             
         # If desired, force outer or inner regions to be zeros
-        if self.only_centers or self.only_centers:
+        if self.only_centers or self.only_outers:
             n_pix = x.shape[2]
             xx, yy = np.meshgrid(np.linspace(0, n_pix-1, n_pix), np.linspace(0, n_pix-1, n_pix), indexing='ij')
             ctr_x, ctr_y = n_pix/2, n_pix/2
@@ -237,8 +238,12 @@ class UNet_n(nn.Module):
                 use_idxs = np.where(r > 27)               
             mask[:, :, torch.from_numpy(use_idxs[0]), torch.from_numpy(use_idxs[1])] = True
             x = torch.where(mask, x, 0)
-
-        return self.final_conv(x)
+            
+        # Final conv
+        x = self.final_conv(x)
+        #print('after final conv', x.shape)
+         
+        return x
     
 
 class DoubleConv(nn.Module):
@@ -282,6 +287,103 @@ class MultiConv(nn.Module):
             x = conv(x)
         
         return x
+    
+    
+class UNet_l(nn.Module): # add linear model as well
+    ''' 
+    UNet for [N_img, N_pix, N_pix] -> [N_img, N_pix, N_pix] 
+    '''
+    
+    def __init__(self, len_set, hidden_channels=[64, 128, 256, 512], convblock_depth=2, only_centers=False, only_outers=False): # len_set, k_size=3, padding_mode='zeros', hidden_channels=[16, 64])
+        
+        super(UNet_n, self).__init__() 
+        
+        self.ups = nn.ModuleList() 
+        self.downs = nn.ModuleList()
+        self.pool = nn.MaxPool2d(kernel_size=2, stride=2) 
+        self.only_centers = only_centers
+        self.only_outers = only_outers
+        
+        in_channels = len_set
+        for n_chans in hidden_channels:
+            if convblock_depth == 2: # for backwards compatability
+                self.downs.append(DoubleConv(in_channels, n_chans))
+            else:
+                self.downs.append(MultiConv(in_channels, n_chans, convblock_depth))
+            in_channels = n_chans  # after each convolution we set (next) in_channel to (previous) out_channels 
+            
+        for n_chans in reversed(hidden_channels):
+            self.ups.append(nn.ConvTranspose2d(n_chans*2, n_chans, kernel_size=2, stride=2,))
+            if convblock_depth == 2: # for backwards compatabilty
+                self.ups.append(DoubleConv(n_chans*2, n_chans))
+            else:
+                self.ups.append(MultiConv(n_chans*2, n_chans, convblock_depth))
+            
+        self.bottleneck = DoubleConv(hidden_channels[-1], hidden_channels[-1]*2)
+        self.final_conv = nn.Conv2d(hidden_channels[0], len_set, kernel_size=1)
+    
+
+    def forward(self, x): 
+        
+        ## UNET ##
+        x = x.to(torch.float32)
+        #print('input', x.shape)
+
+        # Perform downs
+        skip_connections = []
+        for down in self.downs:
+            x = down(x)
+            #print('after down', x.shape)
+            skip_connections.append(x) 
+            x = self.pool(x)
+            #print('after pool', x.shape)
+        x = self.bottleneck(x)
+        #print('after bottleneck', x.shape)
+        
+        # Reverse skip connections
+        skip_connections = skip_connections[::-1] # reverse 
+        
+        # Perform ups
+        for idx in range(0, len(self.ups), 2): # step of 2 becasue add conv step
+            x = self.ups[idx](x)
+            #print('after up', x.shape)
+            skip_connection = skip_connections[idx//2]
+            if x.shape != skip_connection.shape:
+                x = TF.resize(x, size=skip_connection.shape[2:], antialias=None)
+            concat_skip = torch.cat((skip_connection, x), dim=1)
+            #print('after skip add', concat_skip.shape)
+            x = self.ups[idx+1](concat_skip)
+            #print('after up', x.shape)
+            
+        # If desired, force outer or inner regions to be zeros
+        if self.only_centers or self.only_outers:
+            n_pix = x.shape[2]
+            xx, yy = np.meshgrid(np.linspace(0, n_pix-1, n_pix), np.linspace(0, n_pix-1, n_pix), indexing='ij')
+            ctr_x, ctr_y = n_pix/2, n_pix/2
+            r = np.sqrt(((xx-ctr_x)**2 + (yy-ctr_y)**2))
+            mask = torch.zeros_like(x, dtype=torch.bool) 
+            if self.only_centers:
+                use_idxs = np.where(r < 33)
+            if self.only_outers:
+                use_idxs = np.where(r > 27)               
+            mask[:, :, torch.from_numpy(use_idxs[0]), torch.from_numpy(use_idxs[1])] = True
+            x = torch.where(mask, x, 0)
+            
+        # Final conv
+        x = self.final_conv(x)
+        #print('after final conv', x.shape)
+        
+        ####
+        
+        ### LINEAR
+        # x_lin = some_liner_model(input) # output with same shape as input, e.g. single conv layer, ksize 1
+        
+        #####
+        
+        # out = x + x_lin
+        
+    
+        return out # x
 
 
     
@@ -456,117 +558,206 @@ class rits_model(nn.Module):
     
     
     
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-############ ############# SUGGESTED ############ ############
 
-class CNNRNN_Autoencoder(nn.Module):
-    def __init__(self, rnn_hidden=64):
+class CRNN_AE(nn.Module):
+    def __init__(self, hidden_channels=[], rnn_hidden=256, img_size=128):
         super().__init__()
+        
+        self.encoder = nn.ModuleList()
+        in_chans = 1
+        h, w = img_size, img_size
+        k, s, p = 3, 2, 1
+        for i in range(len(hidden_channels)):
+            # print(i, in_chans, hidden_channels[i])
+            self.encoder.append(nn.Conv2d(in_chans, hidden_channels[i], k, stride=s, padding=p))
+            self.encoder.append(nn.ReLU())
+            in_chans = hidden_channels[i]
+            h = (h + 2 * p - k) // s + 1 
+            w = (w + 2 * p - k) // s + 1
+    
+        self.enc_c, self.enc_h, self.enc_w = hidden_channels[-1], h, w # hidden_channels[-1], hidden_channels[-1], hidden_channels[-1] 
+        self.feature_dim = self.enc_c * self.enc_h * self.enc_w
 
-        # -------- Encoder --------
-        self.encoder = nn.Sequential(
-            nn.Conv2d(1, 16, 3, stride=2, padding=1),  # [N, 1, 128, 128] → [N, 16, 64, 64]
-            nn.ReLU(),
-            nn.Conv2d(16, 32, 3, stride=2, padding=1), # [N, 16, 64, 64] → [N, 32, 32, 32]
-            nn.ReLU()
-        )
+        self.to_latent = nn.Linear(self.feature_dim, rnn_hidden)   # 32768 -> 256
+        self.rnn = nn.RNN(rnn_hidden, rnn_hidden, batch_first=True)
+        self.from_latent = nn.Linear(rnn_hidden, self.feature_dim) # 256 -> 32768
 
-        self.enc_h = 32
-        self.enc_w = 32
-        self.enc_c = 32
-        self.feature_dim = self.enc_c * self.enc_h * self.enc_w  # 32*32*32 = 32768
-
-        # -------- RNN --------
-        self.rnn = nn.RNN(
-            input_size=self.feature_dim,  # 32768
-            hidden_size=self.feature_dim, # 32768
-            batch_first=True
-        )
-
-        # -------- Decoder --------
-        self.decoder = nn.Sequential(
-            nn.ConvTranspose2d(32, 16, 4, stride=2, padding=1), # [N, 32, 32, 32] → [N, 16, 64, 64]
-            nn.ReLU(),
-            nn.ConvTranspose2d(16, 1, 4, stride=2, padding=1),  # [N, 16, 64, 64] → [N, 1, 128, 128]
-        )
+        self.decoder = nn.ModuleList()
+        hidden_channels = [1] + hidden_channels
+        in_chans = hidden_channels[-1]
+        for i in range(len(hidden_channels)-1):
+            self.decoder.append(nn.ConvTranspose2d(in_chans, hidden_channels[-i-2], 4, stride=2, padding=1))
+            if i != len(hidden_channels)-2:
+                self.decoder.append(nn.ReLU())
+            in_chans = hidden_channels[-i-2]  
 
     def forward(self, x):
-        # x shape: [B, T, H, W]
-        # x: [16, 15, 128, 128]
-
+        
+        #print('New')
         B, T, H, W = x.shape
-
-        # --------------------------------------------------
-        # Encode (spatial)
-        # --------------------------------------------------
-
-        # Merge batch and time, add channel dimension
-        x = x.view(B * T, 1, H, W)
-        # x: [16*15, 1, 128, 128] = [240, 1, 128, 128]
-
-        # Apply CNN encoder
-        x = self.encoder(x)
-        # x: [240, 32, 32, 32]
-
-        # Flatten spatial dimensions
-        x = x.view(B * T, -1)
-        # x: [240, 32768]
-
-        # --------------------------------------------------
-        # Temporal modeling (RNN)
-        # --------------------------------------------------
-
-        # Restore batch and time dimensions
-        x = x.view(B, T, -1)
-        # x: [16, 15, 32768]
-
-        # Apply RNN across time
+        #print(f'orignal', x.shape)
+        x = x.reshape(B * T, 1, H, W)
+        #print(f'after reshape', x.shape)
+        for enc in self.encoder:
+            x = enc(x)
+            #print(f'after enc', x.shape)
+        x = x.reshape(B * T, -1)
+        #print(f'after reshape', x.shape)
+        x = self.to_latent(x).reshape(B, T, -1)
+        #print('after latent', x.shape)
         x, _ = self.rnn(x)
-        # x: [16, 15, 32768]
+        #print('after rnn', x.shape)
+        x = self.from_latent(x.reshape(B * T, -1))
+        #print('after latent', x.shape)
+        x = x.reshape(B * T, self.enc_c, self.enc_h, self.enc_w)
+        #print('after reshape', x.shape)
+        for dec in self.decoder:
+            x = dec(x)
+        #print('after dec', x.shape)
+        
+        return x.reshape(B, T, H, W) 
+    
 
-        # --------------------------------------------------
-        # Decode (spatial reconstruction)
-        # --------------------------------------------------
+### For above using hidden_channels=[16, 32]
+# orignal torch.Size([16, 40, 128, 128])
+# after reshape torch.Size([640, 1, 128, 128])
+# after enc torch.Size([640, 32, 32, 32])
+# after reshape torch.Size([640, 32768])
+# after latent torch.Size([16, 40, 256])
+# after rnn torch.Size([16, 40, 256])
+# after latent torch.Size([640, 32768])
+# after reshape torch.Size([640, 32, 32, 32])
+# after dec torch.Size([640, 1, 249, 249])
+    
+### For below
+# orignal torch.Size([16, 40, 128, 128])
+# after reshape torch.Size([640, 1, 128, 128])
+# after enc torch.Size([640, 32, 32, 32])
+# after reshape torch.Size([640, 32768])
+# after latent torch.Size([16, 40, 256])
+# after rnn torch.Size([16, 40, 256])
+# after latent torch.Size([640, 32768])
+# after reshape torch.Size([640, 32, 32, 32])
+# after dec torch.Size([640, 1, 128, 128])
 
-        # Merge batch and time again, restore feature maps
-        x = x.view(B * T, self.enc_c, self.enc_h, self.enc_w)
-        # x: [240, 32, 32, 32]
+### Decoder from below
+# Sequential(
+#   (0): ConvTranspose2d(32, 16, kernel_size=(4, 4), stride=(2, 2), padding=(1, 1))
+#   (1): ReLU()
+#   (2): ConvTranspose2d(16, 1, kernel_size=(4, 4), stride=(2, 2), padding=(1, 1))
+# )
+   
 
-        # Apply CNN decoder
-        x = self.decoder(x)
-        # x: [240, 1, 128, 128]
+# class CRNN_AE(nn.Module):
+#     def __init__(self, rnn_hidden=256):
+#         super().__init__()
+        
+#         self.encoder = nn.Sequential(
+#             nn.Conv2d(1, 16, 3, stride=2, padding=1), nn.ReLU(),
+#             nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.ReLU(),
+#         )
+#         self.enc_c, self.enc_h, self.enc_w = 32, 32, 32
+#         self.feature_dim = self.enc_c * self.enc_h * self.enc_w
 
-        # Restore original batch and time structure
-        x = x.view(B, T, H, W)
-        # x: [16, 15, 128, 128]
+#         self.to_latent = nn.Linear(self.feature_dim, rnn_hidden)   # 32768 -> 256
+#         self.rnn = nn.RNN(rnn_hidden, rnn_hidden, batch_first=True)
+#         self.from_latent = nn.Linear(rnn_hidden, self.feature_dim) # 256 -> 32768
 
-        return x
+#         self.decoder = nn.Sequential(
+#             nn.ConvTranspose2d(32, 16, 4, stride=2, padding=1), nn.ReLU(),
+#             nn.ConvTranspose2d(16, 1, 4, stride=2, padding=1),
+#         )
+#         #print(self.decoder); a=b
 
+
+#     def forward(self, x):
+
+#         #print('old')
+#         B, T, H, W = x.shape
+#         #print('orignal', x.shape)
+#         x = x.reshape(B * T, 1, H, W)
+#         #print('after reshape', x.shape)
+#         x = self.encoder(x)
+#         #print('after enc', x.shape)
+#         x = x.reshape(B * T, -1) 
+#         #print('after reshape', x.shape)
+#         x = self.to_latent(x).reshape(B, T, -1)
+#         #print('after latent', x.shape)
+#         x, _ = self.rnn(x)
+#         #print('after rnn', x.shape)
+#         x = self.from_latent(x.reshape(B * T, -1))
+#         #print('after latent', x.shape)
+#         x = x.reshape(B * T, self.enc_c, self.enc_h, self.enc_w)
+#         #print('after reshape', x.shape)
+#         x = self.decoder(x)
+#         #print('after dec', x.shape)
+#         #a=b
+        
+#         return x.reshape(B, T, H, W)    
+    
+    
+
+class CLSTM_AE(nn.Module):
+    def __init__(self, hidden_channels=[], rnn_hidden=256, img_size=128):
+        super().__init__()
+        
+        self.encoder = nn.ModuleList()
+        in_chans = 1
+        h, w = img_size, img_size
+        k, s, p = 3, 2, 1
+        for i in range(len(hidden_channels)):
+            # print(i, in_chans, hidden_channels[i])
+            self.encoder.append(nn.Conv2d(in_chans, hidden_channels[i], k, stride=s, padding=p))
+            self.encoder.append(nn.ReLU())
+            in_chans = hidden_channels[i]
+            h = (h + 2 * p - k) // s + 1 
+            w = (w + 2 * p - k) // s + 1
+    
+        self.enc_c, self.enc_h, self.enc_w = hidden_channels[-1], h, w # hidden_channels[-1], hidden_channels[-1], hidden_channels[-1] 
+        self.feature_dim = self.enc_c * self.enc_h * self.enc_w
+
+        self.to_latent = nn.Linear(self.feature_dim, rnn_hidden)   # 32768 -> 256
+        self.rnn = nn.LSTM(rnn_hidden, rnn_hidden, batch_first=True)
+        self.from_latent = nn.Linear(rnn_hidden, self.feature_dim) # 256 -> 32768
+
+        self.decoder = nn.ModuleList()
+        hidden_channels = [1] + hidden_channels
+        in_chans = hidden_channels[-1]
+        for i in range(len(hidden_channels)-1):
+            self.decoder.append(nn.ConvTranspose2d(in_chans, hidden_channels[-i-2], 4, stride=2, padding=1))
+            if i != len(hidden_channels)-2:
+                self.decoder.append(nn.ReLU())
+            in_chans = hidden_channels[-i-2]  
+
+    def forward(self, x):
+        
+        #print('New')
+        B, T, H, W = x.shape
+        #print(f'orignal', x.shape)
+        x = x.reshape(B * T, 1, H, W)
+        #print(f'after reshape', x.shape)
+        for enc in self.encoder:
+            x = enc(x)
+            #print(f'after enc', x.shape)
+        x = x.reshape(B * T, -1)
+        #print(f'after reshape', x.shape)
+        x = self.to_latent(x).reshape(B, T, -1)
+        #print('after latent', x.shape)
+        x, _ = self.rnn(x)
+        #print('after rnn', x.shape)
+        x = self.from_latent(x.reshape(B * T, -1))
+        #print('after latent', x.shape)
+        x = x.reshape(B * T, self.enc_c, self.enc_h, self.enc_w)
+        #print('after reshape', x.shape)
+        for dec in self.decoder:
+            x = dec(x)
+        #print('after dec', x.shape)
+        
+        return x.reshape(B, T, H, W)   
+    
+    
+    
+ 
     
     
  

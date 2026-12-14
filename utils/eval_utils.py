@@ -16,20 +16,23 @@ sys.path.append('/pl/active/NSO-IT/data/leah/Solar_GapFilling/GONG_GapFilling/')
 from utils import models, run_utils, data_utils
 
 
-def get_modelDF(modeldir='', tag='', dtag=None, add_back_longts=True, print_skipped=True, redo_metrics=False, redo_li_metrics=False):
+def get_modelDF(modeldir='', tag='', ignore_cols=[], ignore_models=[], dtag=None, add_back_longts=True, print_skipped=True, redo_metrics=False, redo_li=False, redo_li_metrics=False):
     '''
     Create dataframe of all run models, their parameters, and results 
     '''
-    expdirs = [f for f in os.listdir(modeldir) if os.path.isdir(f'{modeldir}/{f}') and tag in f and '.ipynb_checkpoints' not in f and 'ignore' not in f]
     
+    expdirs = [f for f in os.listdir(modeldir) if os.path.isdir(f'{modeldir}/{f}') and tag in f and '.ipynb_checkpoints' not in f and 'linear_interpolation' not in f and 'ignore' not in f]
+
     # Create DF from exp dicts
     all_info = []
     for expdir in expdirs:
         
+        
+        
         # Load exp dict and use if dataset = dtag
         exp_dict = json.load(open(f'{modeldir}/{expdir}/exp_file.json','rb'))
         exp_dict['dataset'] = 'NN_Data_Ini1819_15_03_rand' if 'dataset' not in exp_dict else exp_dict['dataset']
-        if exp_dict['dataset'] not in ['NN_Data_'+dtag, 'NN_Data_'+dtag+'_shortTS']:
+        if exp_dict['dataset'] not in ['NN_Data_'+dtag, 'NN_Data_'+dtag+'_shortTS']:          
             continue
         
         # Skip if not finished training  
@@ -37,8 +40,21 @@ def get_modelDF(modeldir='', tag='', dtag=None, add_back_longts=True, print_skip
             if print_skipped:
                 print(f'Skipping {expdir}; not finished training')
             continue
-        
+            
+        # Skip if in ignore list
+        if expdir in ignore_models:
+            if print_skipped:
+                print(f'Skipping {expdir}; in ignore models list')
+            continue
+
         # Add val metrics
+        ##########
+        # done = ['UNet45b','SimpleRNN1','UNet5','UNet13','UNet9','UNet50nb','UNet31','UNet40n','UNet28','UNet14n','UNet50n','UNet27b','UNet36',
+        #         'UNet14nUNet27ncombined_r30','UNet32','CRNNAE3','UNet21','UNet26','UNet14','UNet35','UNet37','UNet52n','UNet28n','UNet24','UNet28_again',
+        #         'UNet27n','UNet23','CLSTMAE1','UNet55n','UNet50nc','UNet34','UNet14UNet27combined_r30','UNet23+','UNet52nUNet50nccombined_r30','UNet27', 
+        #         'CRNNAE2','UNet39','UNet22','UNet51n','UNet22+','UNet29','UNet53n','UNet43n']
+        # redo_metrics = True if expdir not in done else False
+        ##########
         if not os.path.exists(f'{modeldir}/{expdir}/val_metrics.pkl') or redo_metrics:
             print(f'Computing validation set metrics for {modeldir}/{expdir}')
             if 'pixels' not in dtag:
@@ -54,32 +70,43 @@ def get_modelDF(modeldir='', tag='', dtag=None, add_back_longts=True, print_skip
             
         # Get n eopchs from looking at length of saved losses, because num_epochs in exp file won't be correct if we have added epochs
         if 'combined' not in expdir:
-            exp_dict['num_epochs'] = int(len(np.load(f'{modeldir}/{expdir}/losses.npy')))
+            try:
+                exp_dict['num_epochs'] = int(len(np.load(f'{modeldir}/{expdir}/train_losses.npy')))
+            except FileNotFoundError:
+                exp_dict['num_epochs'] = int(len(np.load(f'{modeldir}/{expdir}/losses.npy')))
         
         # Add parameters that were not tunable in earlier iterations
         exp_dict['dataset'] = exp_dict['dataset'].replace('NN_Data_','')
+        exp_dict['LI_in_input'] = 'NaN' if 'LI_in_input' not in exp_dict else exp_dict['LI_in_input']
+        exp_dict['normtype'] = 'image' if ('normtype' not in exp_dict.keys() or exp_dict['normtype'] == True) else exp_dict['normtype']
         exp_dict['kernel_size'] = 'NaN' if 'kernel_size' not in exp_dict else exp_dict['kernel_size']
         exp_dict['padding_mode'] = 'NaN' if 'padding_mode' not in exp_dict else exp_dict['padding_mode']
         exp_dict['img_size'] = 128 if 'img_size' not in exp_dict else exp_dict['img_size']
         exp_dict['batch_size'] = 16 if 'batch_size' not in exp_dict else exp_dict['batch_size']
         exp_dict['ctr_wgt'] = 'NaN' if 'ctr_wgt' not in exp_dict else exp_dict['ctr_wgt']
-    
+        if exp_dict['model_name'] in ['BRITS_mod', 'CNN1D', 'UNet1D']:
+            hidden_channels = 'NaN'
+        elif exp_dict['model_name'] in ['SimpleCNN', 'SimpleRNN']:
+            hidden_channels = [16, 32] if 'hidden_channels' not in exp_dict else exp_dict['hidden_channels']
+        elif 'UNet' in exp_dict['model_name']:
+            hidden_channels = [64, 128, 256, 512] if 'hidden_channels' not in exp_dict else exp_dict['hidden_channels']
+        exp_dict['hidden_channels'] = hidden_channels
         all_info.append(exp_dict)
     
     # Create df and sort
     if len(all_info) > 0:
-        all_info = pd.DataFrame(all_info).drop(columns=['img_size','batch_size','padding_mode','kernel_size'])
+        all_info = pd.DataFrame(all_info).drop(columns=ignore_cols)
         all_info = all_info.sort_values(by=['name'])
     else:
         print(f'No models for given tag ({tag}) and dtag ({dtag})')
           
     # Add row for interp as comparison
     if 'pixels' not in dtag:
-        if os.path.exists(f'{modeldir}/linear_interpolation/LI_metrics_{dtag}.pkl') and not redo_li_metrics:
+        if os.path.exists(f'{modeldir}/linear_interpolation/LI_metrics_{dtag}.pkl') and not (redo_li or redo_li_metrics):
             LI_metrics = pickle.load(open(f'{modeldir}/linear_interpolation/LI_metrics_{dtag}.pkl', 'rb'))
         else:
             print(f'Computing metrics for linear interp trained on dataset {dtag}')
-            LI_metrics = get_li_metrics(dataset=f'NN_Data_{dtag}') # since I generally break the tables out by DS, 'dataset' from any exp_dict will do
+            LI_metrics = get_li_metrics(dataset=f'NN_Data_{dtag}', redo_li=redo_li) # since I generally break the tables out by DS, 'dataset' from any exp_dict will do
             pickle.dump(LI_metrics, open(f'{modeldir}/linear_interpolation/LI_metrics_{dtag}.pkl', 'wb'))
         s = pd.DataFrame(columns=['name','dataset'], data=[['LI',f'{dtag}']])
         for k in LI_metrics.keys():
@@ -125,11 +152,14 @@ def compare_across_dsets(mods, datasets, modeldir='', metric='rmse', redo_metric
                 dataset_preds_dir = f'{modeldir}/{moddir}/test_preds_scale{dtag}'
           
                 if not os.path.exists(dataset_preds_dir):
+                
+                    raise ValueError('Need to update this for new save_model_results()!')
+                    
                     print(f'   Getting predictions of {moddir} on {dataset}')           # freq_filter=d['freq_filter']
                     test_ds = data_utils.dataset(dataset=dataset, set='val', im_size=128, freq_filter=False, norm=False, dpath='../../Data') 
                     test_loader = DataLoader(test_ds, batch_size=d['batch_size'], pin_memory=True, shuffle=False) 
                     convblock_depth = 2 if 'convblock_depth' not in d.keys() else d['convblock_depth']
-                    xs0, ys0 = next(iter(test_loader))
+                    xs0, ys0, _ = next(iter(test_loader))
                     if d['model_name'] == 'UNet':
                         model = models.UNet(len_set=xs0.shape[1])
                     elif d['model_name'] == 'UNet2':
@@ -193,13 +223,11 @@ def prediction_validation_results(output_dir, shortts):
     '''
 
     # Get all true, pred, and input file names
-    # truefiles = [file for file in np.sort(os.listdir(output_dir)) if 'true' in file]
-    # predfiles = [file for file in np.sort(os.listdir(output_dir)) if 'pred' in file]
-    # inputfiles = [file for file in np.sort(os.listdir(output_dir)) if 'x' in file]
     shortts_str = '_shortts' if shortts else ''
     truefiles = [file for file in np.sort(os.listdir(output_dir)) if f'true{shortts_str}' in file]
     predfiles = [file for file in np.sort(os.listdir(output_dir)) if f'pred{shortts_str}' in file]
     inputfiles = [file for file in np.sort(os.listdir(output_dir)) if f'x{shortts_str}' in file]
+    gapidxs_dict = pickle.load(open(f'{output_dir}/gapidxs.pkl','rb')) # SHOULD BE CORRECT ORDER, SINCE USING SORT TO READ IN FILENAMES
     
     # # If short-timescale-only dataset and want to add long-timescale predictions back in for evaluation
     # if shortts and add_back_longts:
@@ -212,6 +240,7 @@ def prediction_validation_results(output_dir, shortts):
     tot_selected_r2 = 0
     tot_selected_rho = 0
     tot_selected_mae = 0
+    tot_selected_rmse_scld_preds = 0 # Scaling the preds to the same range as the non-gap inputs (this is in addition to scaling everything to [0,1])
     
     # Get radius map to exclude background pix in images
     ex_pred = np.load(f'{output_dir}/{predfiles[0]}')
@@ -226,21 +255,30 @@ def prediction_validation_results(output_dir, shortts):
     sun_mask[sun_idxs] = 1 
 
     # Loop over sets
+    raised_nonzero_missing_warning = False
     for i in range(len(truefiles)):
 
-        # Load true, pred, and input set
+        # Load true, pred, and input set (each of shape [N_timesteps, N_pix, N_pix])
         if not shortts:
             true = np.load(f'{output_dir}/{truefiles[i]}')
             pred = np.load(f'{output_dir}/{predfiles[i]}')
-            inp = np.load(f'{output_dir}/{inputfiles[i]}')
+            inp = np.load(f'{output_dir}/{inputfiles[i]}', allow_pickle=True)
         else:
             true = np.load(f'{output_dir}/{truefiles[i].replace("_shortts","")}') # use the original (full) true
             inp = np.load(f'{output_dir}/{inputfiles[i]}') # dont actually need
             inplong = np.load(f'{output_dir}/{inputfiles[i].replace("_shortts","_longts")}') # get the long-ts-only input to add back to pred
             pred = np.load(f'{output_dir}/{predfiles[i]}') 
             pred = pred + inplong
+            
+        # Assert that there are missing images 
+        # gap_idxs = np.where(np.sum(inp, axis=(1,2)) == 0)[0] 
+        # if len(gap_idxs) == 0 and not raised_nonzero_missing_warning:
+        #     print('   Warning: missing images in the val data may exist as flats, but they are non-zero')
+        #     raised_nonzero_missing_warning = True
+        # gap_idxs = # np.where(np.min(inp, axis=(1,2))==np.max(inp, axis=(1,2)))[0] 
+        # assert len(gap_idxs) > 0, 'No missing images found in input'
         
-        # Normalize
+        # Normalize to [0, 1] --> NOTE: this should also remove any offsets in mean between pred and trues, right? 
         try:
             minimum = torch.min(true); maximum =torch.max(true)
         except TypeError:
@@ -253,16 +291,25 @@ def prediction_validation_results(output_dir, shortts):
         true = true * sun_mask
 
         # Get idxs of the gaps
-        use_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0] # WONT STILL BE ZEROS AFTER NORMLIZATION, SO JUST CHECK IF ALL THE SAME
-        if len(use_idxs) == 0:
-            raise ValueError(f'No missing idxs in input {i} ({inputfiles[i]})')
+        gap_idxs = gapidxs_dict[i]
+        nongap_idxs = [i for i in range(len(true)) if i not in gap_idxs]
+            
+        # Gets preds scaled to range of inputs (useful for models that do well, but with an offset)
+        inp_nongap = true[nongap_idxs] # Can use true instead of inp here, because they are the same at non-gap idxs, 
+        inp_min = np.min(inp_nongap, axis=0) # min over the time axis for each pixel, so [128, 128] (inp has shape [seq_length, 128, 128])
+        inp_max = np.max(inp_nongap, axis=0)
+        pred_gap = pred[gap_idxs]
+        pred_min = np.min(pred_gap, axis=0)
+        pred_max = np.max(pred_gap, axis=0)      
+        pred_scld = inp_min + (pred - pred_min) * (inp_max -  inp_min) / (pred_max - pred_min) 
         
-        # Compute metrics
+        # Compute metrics 
         smrse = 0
         sr2 = 0
         srho = 0
         smae = 0
-        for j in use_idxs:
+        srmse_scld_preds = 0
+        for j in gap_idxs: # Loop over each image in the gap
             
             # Flatten and drop NaNs (for r2 score)
             use_pred = pred[j, :, :].flatten() 
@@ -275,13 +322,19 @@ def prediction_validation_results(output_dir, shortts):
             sr2 += sklearn.metrics.r2_score(use_true, use_pred)
             srho += stats.spearmanr(use_true, use_pred)[0] # stats.pearsonr(use_true, use_pred.flatten)[0]
             smae += np.mean(np.abs(use_true-use_pred))
+            
+            # Compute metrics (for now just RMSE) for preds scaled to range of inputs (useful for models that do well, but with an offset)
+            use_pred_scld = pred_scld[j, :, :].flatten() 
+            use_pred_scld = use_pred[~np.isnan(use_pred)]
+            srmse_scld_preds += np.sqrt(np.mean((use_true-use_pred_scld)**2))
 
-        tot_selected_rmse += smrse/len(use_idxs)
-        tot_selected_r2 += sr2/len(use_idxs)
-        tot_selected_rho += srho/len(use_idxs)
-        tot_selected_mae += smae/len(use_idxs)
+        tot_selected_rmse += smrse/len(gap_idxs)
+        tot_selected_r2 += sr2/len(gap_idxs)
+        tot_selected_rho += srho/len(gap_idxs)
+        tot_selected_mae += smae/len(gap_idxs)
+        tot_selected_rmse_scld_preds += srmse_scld_preds/len(gap_idxs)
         
-    out = {'rmse':tot_selected_rmse/len(truefiles), 'mae':tot_selected_mae/len(truefiles), 'r2':tot_selected_r2/len(truefiles), 'rho':tot_selected_rho/len(truefiles)}
+    out = {'rmse':tot_selected_rmse/len(truefiles), 'rmse_scl':tot_selected_rmse_scld_preds/len(truefiles), 'mae':tot_selected_mae/len(truefiles), 'r2':tot_selected_r2/len(truefiles), 'rho':tot_selected_rho/len(truefiles)}
     
     return out
 
@@ -442,9 +495,13 @@ def predict_validation_day(inputs, model_name, plot_check=None, trues=None, scal
         # Deal with the case where there are gaps in the non-gap portions of the input
         # In the mock data, this would happen if the gaps are too close together
         # For now, just use LI to remove unexpected gaps. In the future, train models to work on gaps at any position. 
-        section = remove_unexpected_gaps(section, inputs, sec_idxs, sec_start, gap_idxs)
+        section = li_for_unexpected_gaps(section, inputs, sec_idxs, sec_start, gap_idxs)
+        
+        # If desired, full the actual gaps with LI too (but then we will apply a LI->pred model there)
+        if LI_in_input:
+            section = SOMETHING # Since we filled unexpected gaps above, now the only blank images are the true gap we are focusing on, so we can use 
 
-        # Normalize
+        # Normalize the image-set
         x = (section - np.min(section)) / (np.max(section) - np.min(section)) # normalize 
 
         # Get model predictions on that section 
@@ -581,7 +638,7 @@ def scale_validation_predictions(inputs, nonscl_preds, len_set, plot_check=True)
     return preds_scale
     
 
-def remove_unexpected_gaps(section, inputs, sec_idxs, sec_start, gap_idxs):
+def li_for_unexpected_gaps(section, inputs, sec_idxs, sec_start, gap_idxs):
     '''
     Deal with the case where there are gaps in the non-gap portions of the a section of a full-day input
     In the mock data, this would happen if the gaps are too close together
@@ -646,14 +703,14 @@ def remove_unexpected_gaps(section, inputs, sec_idxs, sec_start, gap_idxs):
     return section
     
 
-def get_li_metrics(dataset):
+def get_li_metrics(dataset, redo_li=False):
     '''
     Compute average error metrics on validation predictions
     '''
     
     # Get all true, pred, and input files
     output_dir = f'../../model_runs/linear_interpolation/LI_test_preds_{dataset}_new/'
-    if not os.path.exists(output_dir):
+    if not os.path.exists(output_dir) or redo_li:
         save_li_filled_set(dataset)
         
     print('   Computing metrics')
@@ -727,21 +784,47 @@ def save_li_filled_set(dataset):
 
         inp = np.load(f'../../model_runs/{ex_model_dir}/test_preds_scale/{inputfiles[i]}')
         tru = np.load(f'../../model_runs/{ex_model_dir}/test_preds_scale/{truefiles[i]}') # just for saving for convenience
-        li_pred = np.copy(tru)
         
-        gap_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0]
-        before_gap_img = inp[gap_idxs[0]-1]
-        after_gap_img = inp[gap_idxs[-1]+1]
-        idx_in_gap = 0
-        for j in gap_idxs:
-            weight = idx_in_gap/len(gap_idxs)
-            interp_img = (1 - weight) * before_gap_img + weight * after_gap_img
-            li_pred[j] = interp_img
-            idx_in_gap += 1
+        # li_pred = np.copy(tru)
+        print('NEED TO FIGURE OUT HOW TO GET GAP IDXS HERE, SINCE CAN NO LONGER USE LOCATION OF FLATS!'); a=b
+        # gap_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0]
+        # before_gap_img = inp[gap_idxs[0]-1]
+        # after_gap_img = inp[gap_idxs[-1]+1]
+        # idx_in_gap = 0
+        # for j in gap_idxs:
+        #     weight = idx_in_gap/len(gap_idxs)
+        #     interp_img = (1 - weight) * before_gap_img + weight * after_gap_img
+        #     li_pred[j] = interp_img
+        #     idx_in_gap += 1
+        li_pred = get_li_pred(inp, gap_idxs)
             
         np.save(f'{li_pred_outdir}/{inputfiles[i].replace("x","pred")}', li_pred)
         np.save(f'{li_pred_outdir}/{inputfiles[i]}', inp) # saving for convenience
         np.save(f'{li_pred_outdir}/{truefiles[i]}', tru) # saving for convenience
+        
+
+def get_li_pred(inp, gap_idxs):
+    '''
+    inp should be a np array containing a sqeuence of images, with at least one image on either side of a gap
+    '''
+    
+    # Check inputs
+    assert len(inp.shape) == 3, f'Input has shape {inp.shape} but should have 3 dimensions'
+    #gap_idxs = np.where(np.max(inp, axis=(1,2)) == np.min(inp, axis=(1,2)))[0]
+    assert len(gap_idxs) > 0, 'Input appears to have no missing images'
+    
+    # Fill missing images with LI
+    li_pred = np.copy(inp)
+    before_gap_img = inp[gap_idxs[0]-1]
+    after_gap_img = inp[gap_idxs[-1]+1]
+    idx_in_gap = 1 # Changed from 0 on 11/08
+    for j in gap_idxs:
+        weight = idx_in_gap/len(gap_idxs)
+        interp_img = (1 - weight) * before_gap_img + weight * after_gap_img
+        li_pred[j] = interp_img
+        idx_in_gap += 1
+
+    return li_pred
         
 
         
@@ -776,7 +859,7 @@ def predict_validation_day_LI(inputs, save_path):
             interp_img = (1 - weight) * before_gap_img + weight * after_gap_img
             li_pred[j] = interp_img
             idx_in_gap += 1
-        #sec_gap_idxs = np.where(np.sum(section, axis=(1, 2)) == 0)[0] # idxs within the input section that are the gap
+            
         li_preds[gap_idxs,:,:] = li_pred
         
     # Save
